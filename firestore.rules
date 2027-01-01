@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    // Orders, requests, bills, tables, visits and staff are written only by the Cloud Function.
+    // No rule allows a phone or dashboard to change them, so a price or status cannot be forged.
+    function signedIn() { return request.auth != null; }
+    function member(rid) { return get(/databases/$(db)/documents/restaurants/$(rid)/staff/$(request.auth.uid)).data; }
+    function role(rid, roles) {
+      return signedIn()
+        && exists(/databases/$(db)/documents/restaurants/$(rid)/staff/$(request.auth.uid))
+        && member(rid).active == true && member(rid).role in roles;
+    }
+    function owner(rid) { return role(rid, ['owner']); }
+    function visit(rid) { return get(/databases/$(db)/documents/restaurants/$(rid)/guests/$(request.auth.uid)).data.sessionId; }
+    function atTable(rid) {
+      return signedIn()
+        && exists(/databases/$(db)/documents/restaurants/$(rid)/guests/$(request.auth.uid))
+        && resource.data.sessionId == visit(rid);
+    }
+    function str(v, max) { return v is string && v.size() <= max; }
+
+    match /users/{uid} { allow get: if signedIn() && request.auth.uid == uid; }
+
+    match /restaurants/{rid} {
+      allow get: if true;                                   // name, logo and tax rate are on the public menu
+      allow update: if owner(rid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','line','logo','address','phone','email','gstin','currency','tax','taxName','service','open','close','accepting'])
+        && str(request.resource.data.name, 60) && request.resource.data.name.size() > 0
+        && str(request.resource.data.currency, 4) && str(request.resource.data.logo, 2000)
+        && request.resource.data.tax is number && request.resource.data.tax >= 0 && request.resource.data.tax <= 50
+        && request.resource.data.service is number && request.resource.data.service >= 0 && request.resource.data.service <= 25
+        && request.resource.data.accepting is bool;
+
+      match /categories/{id} {
+        allow read: if true;
+        allow create, update: if owner(rid) && str(request.resource.data.name, 40) && request.resource.data.name.size() > 0 && request.resource.data.sort is number;
+        allow delete: if owner(rid);
+      }
+      match /menuItems/{id} {
+        allow read: if true;
+        allow create, update: if owner(rid)
+          && str(request.resource.data.name, 60) && request.resource.data.name.size() > 0
+          && str(request.resource.data.desc, 400) && str(request.resource.data.img, 2000)
+          && request.resource.data.price is int && request.resource.data.price > 0 && request.resource.data.price <= 1000000
+          && str(request.resource.data.cat, 80) && request.resource.data.veg is bool && request.resource.data.available is bool;
+        allow delete: if owner(rid);
+      }
+      match /tables/{id}        { allow read: if role(rid, ['owner','waiter']); }
+      match /orders/{id}        { allow read: if role(rid, ['owner','waiter','kitchen']) || atTable(rid); }
+      match /notifications/{id} { allow read: if role(rid, ['owner','waiter']) || atTable(rid); }
+      match /payments/{id}      { allow read: if owner(rid) || atTable(rid); }
+      match /staff/{uid}        { allow get: if signedIn() && request.auth.uid == uid; allow read: if owner(rid); }
+      match /guests/{uid}       { allow get: if signedIn() && request.auth.uid == uid; }
+      // sessions, private counters and tableCodes have no rule, so no client can read or write them.
+    }
+  }
+}

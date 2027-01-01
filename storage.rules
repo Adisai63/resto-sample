@@ -1,0 +1,11 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /restaurants/{rid}/images/{file} {
+      function me() { return firestore.get(/databases/(default)/documents/restaurants/$(rid)/staff/$(request.auth.uid)).data; }
+      allow read: if true;
+      allow create: if request.auth != null && me().active == true && me().role == 'owner'
+        && request.resource.size < 2 * 1024 * 1024 && request.resource.contentType.matches('image/(webp|png|jpeg)');
+    }
+  }
+}
